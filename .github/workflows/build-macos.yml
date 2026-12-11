@@ -33,7 +33,7 @@ permissions:
 jobs:
   build-macos:
     name: macOS (arm64)
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 120
     env:
       MELD_REF: ${{ inputs.meld_ref || '3.24.1' }}
