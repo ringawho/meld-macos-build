@@ -247,8 +247,21 @@ jobs:
         if: always()
         shell: bash
         run: |
-          if [ -x mm/jhb/usr/bin/archive ]; then
-            REP_DIR="$GITHUB_WORKSPACE" mm/jhb/usr/bin/archive uninstall_dmg || true
+          set -euo pipefail
+          ver_dir="${{ steps.mm.outputs.ver_dir }}"
+          dmg_file="${{ steps.mm.outputs.dmg_file }}"
+
+          # archive's uninstall_dmg retries forever, even after the volume has
+          # already detached. Use bounded cleanup so artifact upload can run.
+          if [ -n "$ver_dir" ] && hdiutil info | grep -F "$ver_dir" >/dev/null; then
+            if ! hdiutil detach "$ver_dir"; then
+              if hdiutil info | grep -F "$ver_dir" >/dev/null; then
+                hdiutil detach "$ver_dir" -force || true
+              fi
+            fi
+          fi
+          if [ -n "$dmg_file" ]; then
+            rm -f "$GITHUB_WORKSPACE/$dmg_file.shadow" "$GITHUB_WORKSPACE/$dmg_file.shadow.bz2"
           fi
 
       - name: Save ccache
