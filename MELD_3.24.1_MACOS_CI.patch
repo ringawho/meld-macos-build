@@ -1,0 +1,359 @@
+diff --git a/bin/meld b/bin/meld
+index 63bb0bb3d1d340b72419d7674ae0686ceb3f1f84..1180b20ec362d32a908d5cc1891f174e21633f9d 100755
+--- a/bin/meld
++++ b/bin/meld
+@@ -39,6 +39,34 @@ if sys.executable.endswith("pythonw.exe") or sys.stdout is None:
+ # This allows skipping '__name__ == "main"' guard, but freezed case is special.
+ freeze_support()
+ 
++if sys.platform == "darwin" and "GTK_THEME" not in os.environ:
++    # Use the system defaults utility so no additional Python packages are
++    # required. A missing AppleInterfaceStyle value means the light appearance.
++    try:
++        appearance = subprocess.run(
++            ["/usr/bin/defaults", "read", "-g", "AppleInterfaceStyle"],
++            stdout=subprocess.PIPE,
++            stderr=subprocess.DEVNULL,
++            text=True,
++            check=False,
++        )
++        if appearance.returncode == 0 and appearance.stdout.strip() == "Dark":
++            os.environ["GTK_THEME"] = "WhiteSur-Dark-solid"
++        else:
++            os.environ["GTK_THEME"] = "WhiteSur-Light-solid"
++    except OSError:
++        pass
++
++if sys.platform == "darwin":
++    # gtk-mac-bundler does not generate this cache or set GTK_IM_MODULE_FILE.
++    # Install it alongside the bundle and select the native Quartz IM module so
++    # macOS input-source shortcuts (including Shift) reach the input method.
++    os.environ.setdefault("GTK_IM_MODULE", "quartz")
++    immodules_cache = os.path.abspath(os.path.join(
++        os.path.dirname(sys.executable), "../Resources/share/meld/immodules.cache"))
++    if os.path.exists(immodules_cache):
++        os.environ.setdefault("GTK_IM_MODULE_FILE", immodules_cache)
++
+ 
+ def disable_stdout_buffering():
+ 
+@@ -472,6 +500,18 @@ def ci_screenshot():
+ def run_application():
+     from meld.meldapp import MeldApp
+ 
++    if sys.platform == 'darwin':
++        from gi.repository import Gtk
++
++        gtk_settings = Gtk.Settings.get_default()
++        if gtk_settings:
++            Gtk.IconTheme.get_default().append_search_path(
++                os.path.join(meld.conf.DATADIR, 'icons'))
++            gtk_settings.props.gtk_icon_theme_name = 'Meld-WhiteSur-Icons'
++            gtk_settings.props.gtk_overlay_scrolling = False
++            gtk_settings.props.gtk_enable_primary_paste = False
++            gtk_settings.props.gtk_enable_mnemonics = False
++
+     app = MeldApp()
+ 
+     if sys.platform != 'win32':
+diff --git a/meld/meldwindow.py b/meld/meldwindow.py
+index 52b17eeb4d5721174501338bb3dc18f1db6f48a3..a4631a00b916dbfb1fc389503f13056ba668e9bf 100644
+--- a/meld/meldwindow.py
++++ b/meld/meldwindow.py
+@@ -16,6 +16,7 @@
+ 
+ import logging
+ import os
++import sys
+ from typing import Any, Dict, Optional, Sequence
+ 
+ from gi.repository import Gdk, Gio, GLib, Gtk
+@@ -65,6 +66,12 @@ class MeldWindow(Gtk.ApplicationWindow):
+     def __init__(self):
+         super().__init__()
+ 
++        if sys.platform == "darwin":
++            header_bar = self.get_titlebar()
++            header_bar.set_show_close_button(False)
++            self.set_titlebar(None)
++            self.appvbox.pack_start(header_bar, False, True, 0)
++
+         # Manually handle GAction additions
+         actions = (
+             ("close", self.action_close),
+diff --git a/meson.build b/meson.build
+index ce1beff2b7c967f18f3f6aca666f586ff71211e9..e578d7275c6d542dab437f89c4fff91583c081b1 100644
+--- a/meson.build
++++ b/meson.build
+@@ -69,6 +69,10 @@ if not is_wheel
+ endif
+ subdir('po')
+ 
++if host_machine.system() == 'darwin'
++  meson.add_install_script('build-aux/install-macos-style.sh')
++endif
++
+ gnome.post_install(
+   glib_compile_schemas: true,
+   gtk_update_icon_cache: true,
+diff --git a/build-aux/install-macos-style.sh b/build-aux/install-macos-style.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..9a8c37ad3dde26d216ef7f3290fabddd16233118
+--- /dev/null
++++ b/build-aux/install-macos-style.sh
+@@ -0,0 +1,116 @@
++#!/usr/bin/env bash
++# Install pinned WhiteSur resources into Meld's Meson installation prefix.
++set -o errexit
++set -o nounset
++
++prefix=${MESON_INSTALL_DESTDIR_PREFIX:?}
++source_root=${MESON_SOURCE_ROOT:?}
++build_root=${MESON_BUILD_ROOT:?}
++cache_dir=$build_root/macos-style-cache
++source_dir=$cache_dir/source
++icon_theme_dir=$prefix/share/meld/icons/Meld-WhiteSur-Icons
++
++whitesur_gtk_rev=d5782652d412137e26fb8ff55b55a5572e4c6995
++whitesur_icons_rev=554f75e2b823bcbf2efbb6109e772cbb70a595f4
++
++function download
++{
++  local url=$1
++  local filename=$2
++  local expected_hash=$3
++  local archive=$cache_dir/$filename
++  local actual_hash=""
++
++  mkdir -p "$cache_dir"
++  if [ -f "$archive" ]; then
++    actual_hash=$(shasum -a 256 "$archive" | awk '{print $1}')
++  fi
++  if [ "$actual_hash" != "$expected_hash" ]; then
++    curl --fail --location \
++      --retry 8 --retry-all-errors --retry-delay 2 \
++      --connect-timeout 20 --max-time 300 \
++      --output "$archive" "$url"
++  fi
++  printf '%s  %s\n' "$expected_hash" "$archive" | shasum -a 256 -c
++}
++
++mkdir -p "$source_dir" "$prefix/share/themes" "$prefix/share/icons"
++
++download \
++  "https://raw.githubusercontent.com/vinceliuice/WhiteSur-gtk-theme/$whitesur_gtk_rev/release/WhiteSur-Light-solid.tar.xz" \
++  "WhiteSur-Light-solid.tar.xz" \
++  "50ca872c44d28acfa9d43aa337981520ccc19b807dfc6b5293c7d8d9fe0f3a93"
++download \
++  "https://raw.githubusercontent.com/vinceliuice/WhiteSur-gtk-theme/$whitesur_gtk_rev/release/WhiteSur-Dark-solid.tar.xz" \
++  "WhiteSur-Dark-solid.tar.xz" \
++  "80d0b4428a63e3d6b11932483c7d1fff74afa21a826a2f668a50fb31fc11c40b"
++download \
++  "https://codeload.github.com/vinceliuice/WhiteSur-icon-theme/tar.gz/$whitesur_icons_rev" \
++  "WhiteSur-icon-theme-$whitesur_icons_rev.tar.gz" \
++  "b27a38f76be9f4bf2adefad3b46a819e2b9c176ced7d9aed5a144028436ccbec"
++
++tar -C "$source_dir" -xf "$cache_dir/WhiteSur-Light-solid.tar.xz"
++tar -C "$source_dir" -xf "$cache_dir/WhiteSur-Dark-solid.tar.xz"
++tar -C "$source_dir" -xf "$cache_dir/WhiteSur-icon-theme-$whitesur_icons_rev.tar.gz"
++
++for theme in WhiteSur-Light-solid WhiteSur-Dark-solid; do
++  mkdir -p "$prefix/share/themes/$theme"
++  rsync -a --delete "$source_dir/$theme/" "$prefix/share/themes/$theme/"
++  cp "$prefix/share/themes/Mac/gtk-3.0/gtk-keys.css" \
++    "$prefix/share/themes/$theme/gtk-3.0/gtk-keys.css"
++  cat "$source_root/data/macos/gtk.css" >> \
++    "$prefix/share/themes/$theme/gtk-3.0/gtk.css"
++done
++
++icon_source=$source_dir/WhiteSur-icon-theme-$whitesur_icons_rev
++
++# Only replace this generated theme directory, never any other icon theme.
++test "$icon_theme_dir" = "$prefix/share/meld/icons/Meld-WhiteSur-Icons"
++rm -rf -- "$icon_theme_dir"
++mkdir -p "$icon_theme_dir/status"
++
++for dir in actions animations apps categories devices emblems mimes places; do
++  rsync -a "$icon_source/src/$dir" "$icon_theme_dir/"
++done
++for dir in 16 22 24 32 symbolic; do
++  rsync -a "$icon_source/src/status/$dir" "$icon_theme_dir/status/"
++done
++
++# Resolve valid aliases to real files. Self-referential and dangling aliases
++# are left out because the corresponding src files are already installed.
++while IFS= read -r -d '' link; do
++  target=$(readlink "$link")
++  if [ "$target" = "$(basename "$link")" ] || [ ! -e "$link" ]; then
++    continue
++  fi
++  destination=$icon_theme_dir/${link#"$icon_source"/links/}
++  mkdir -p "$(dirname "$destination")"
++  cp -L "$link" "$destination"
++done < <(find "$icon_source/links" -type l -print0)
++
++cp "$icon_source/src/index.theme" "$icon_theme_dir/index.theme"
++cp "$icon_source/COPYING" "$icon_source/AUTHORS" "$icon_theme_dir/"
++perl -pi -e 's/WhiteSur/Meld-Icons/g' "$icon_theme_dir/index.theme"
++
++find "$icon_theme_dir"/{actions,devices,places,status}/{16,22,24}/ \
++  -type f -exec perl -pi -e 's/#363636/#dedede/g' {} \; 2>/dev/null || true
++find "$icon_theme_dir"/actions/32/ \
++  -type f -exec perl -pi -e 's/#363636/#dedede/g' {} \; 2>/dev/null || true
++find "$icon_theme_dir"/{actions,apps,categories,devices,emblems,mimes,places,status}/symbolic/ \
++  -type f -exec perl -pi -e 's/#363636/#dedede/g' {} \; 2>/dev/null || true
++
++(
++  cd "$icon_theme_dir"
++  for dir in actions animations apps categories devices emblems mimes places status; do
++    ln -sf "$dir" "${dir}@2x"
++  done
++)
++
++gtk-update-icon-cache "$icon_theme_dir"
++
++# The official bundle includes the Quartz module but not its module cache.
++# Generate it with bundle-relative paths so bin/meld can select it at runtime.
++mkdir -p "$prefix/share/meld"
++gtk-query-immodules-3.0 > "$prefix/share/meld/immodules.cache"
++gsed -i "s|\"$prefix/lib/gtk-3.0/3.0.0/immodules/|\"@executable_path/../Resources/lib/gtk-3.0/3.0.0/immodules/|g" \
++  "$prefix/share/meld/immodules.cache"
+diff --git a/data/macos/gtk.css b/data/macos/gtk.css
+new file mode 100644
+index 0000000000000000000000000000000000000000..518f92664da8008659ece0c4230d6b365ca3f057
+--- /dev/null
++++ b/data/macos/gtk.css
+@@ -0,0 +1,3 @@
++label,popover,window {
++  font-family: "SF Pro";
++}
+diff --git a/build-aux/macos/apply-build-overlay.sh b/build-aux/macos/apply-build-overlay.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..2a2eeb2cd79d76407d3832e235d4a53919551196
+--- /dev/null
++++ b/build-aux/macos/apply-build-overlay.sh
+@@ -0,0 +1,55 @@
++#!/usr/bin/env bash
++# Apply Meld's Quartz input-method fix to a pinned dehesselle build checkout.
++set -o errexit
++set -o nounset
++set -o pipefail
++
++if [ "$#" -ne 2 ]; then
++  echo "Usage: $0 MM_DIR MM_REPO_REF" >&2
++  exit 64
++fi
++
++mm_dir=$1
++expected_ref=$2
++script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
++meld_root=$(cd "$script_dir/../.." && pwd)
++
++if [ ! -d "$mm_dir" ]; then
++  echo "dehesselle checkout does not exist: $mm_dir" >&2
++  exit 65
++fi
++mm_dir=$(cd "$mm_dir" && pwd)
++
++actual_ref=$(git -C "$mm_dir" rev-parse --verify HEAD)
++if [ "$actual_ref" != "$expected_ref" ]; then
++  echo "Unexpected dehesselle revision: $actual_ref (expected $expected_ref)" >&2
++  exit 65
++fi
++
++gtk_patch_source=$meld_root/build-aux/macos/gtk-quartz-flagschanged.patch
++gtk_patch_destination=$mm_dir/modulesets/patches/gtk-quartz-flagschanged.patch
++moduleset_patch=$meld_root/build-aux/macos/dehesselle-gtk-osx-modules.patch
++
++for source_file in "$gtk_patch_source" "$moduleset_patch"; do
++  if [ ! -f "$source_file" ]; then
++    echo "Missing build overlay file: $source_file" >&2
++    exit 66
++  fi
++done
++
++if [ -f "$gtk_patch_destination" ] && \
++    ! cmp -s "$gtk_patch_source" "$gtk_patch_destination"; then
++  echo "Refusing to overwrite a different GTK patch: $gtk_patch_destination" >&2
++  exit 65
++fi
++install -m 0644 "$gtk_patch_source" "$gtk_patch_destination"
++
++if git -C "$mm_dir" apply --check "$moduleset_patch" >/dev/null 2>&1; then
++  git -C "$mm_dir" apply "$moduleset_patch"
++elif ! git -C "$mm_dir" apply --reverse --check "$moduleset_patch" >/dev/null 2>&1; then
++  echo "The moduleset is neither pristine nor already carrying Meld's overlay" >&2
++  exit 65
++fi
++
++git -C "$mm_dir" diff --check
++printf 'Applied Meld macOS build overlay to %s\n' "$mm_dir"
+diff --git a/build-aux/macos/gtk-quartz-flagschanged.patch b/build-aux/macos/gtk-quartz-flagschanged.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..00fc73d300943ae1bf44b544cd06eb6a0c151e86
+--- /dev/null
++++ b/build-aux/macos/gtk-quartz-flagschanged.patch
+@@ -0,0 +1,44 @@
++Forward modifier-key events to Cocoa's text input management system.
++
++GDK consumes flagsChanged events before AppKit dispatches them to the view.
++The Quartz IM module explicitly forwards keyDown events, but drops modifier
++presses and releases. Input methods such as Rime/Squirrel require both to
++handle their Shift-based ASCII-mode switches.
++
++--- a/modules/input/imquartz.c
+++++ b/modules/input/imquartz.c
++@@ -39,8 +39,10 @@
++
++ #if MAC_OS_X_VERSION_MIN_REQUIRED < 101200
++ #define NS_EVENT_KEY_DOWN NSKeyDown
+++#define NS_EVENT_FLAGS_CHANGED NSFlagsChanged
++ #else
++ #define NS_EVENT_KEY_DOWN NSEventTypeKeyDown
+++#define NS_EVENT_FLAGS_CHANGED NSEventTypeFlagsChanged
++ #endif
++
++ typedef struct _GtkIMContextQuartz
++@@ -233,6 +235,23 @@ quartz_filter_keypress (GtkIMContext *context,
++   GTK_NOTE (MISC, g_print ("client_window: %p, win: %p, nsview: %p\n",
++                            qc->client_window, win, nsview));
++
+++  if ([nsevent type] == NS_EVENT_FLAGS_CHANGED)
+++    {
+++      /* Let GDK handle the modifier too unless the IM produced text. */
+++      g_object_set_data (G_OBJECT (win), GIC_FILTER_KEY,
+++                         GUINT_TO_POINTER (GIC_FILTER_PASSTHRU));
+++      g_object_set_data (G_OBJECT (win), TIC_IN_KEY_DOWN,
+++                         GUINT_TO_POINTER (TRUE));
+++
+++      [[nsview inputContext] handleEvent: nsevent];
+++
+++      retval = output_result (context, win);
+++      g_object_set_data (G_OBJECT (win), TIC_IN_KEY_DOWN,
+++                         GUINT_TO_POINTER (FALSE));
+++
+++      return retval;
+++    }
+++
++   if (event->type == GDK_KEY_RELEASE)
++     return FALSE;
++
+diff --git a/build-aux/macos/dehesselle-gtk-osx-modules.patch b/build-aux/macos/dehesselle-gtk-osx-modules.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..614846b206b6f18995eb43e55a60469afedd1650
+--- /dev/null
++++ b/build-aux/macos/dehesselle-gtk-osx-modules.patch
+@@ -0,0 +1,13 @@
++diff --git a/modulesets/gtk-osx.modules b/modulesets/gtk-osx.modules
++index 76dee01..3b19a5e 100644
++--- a/modulesets/gtk-osx.modules
+++++ b/modulesets/gtk-osx.modules
++@@ -314,6 +314,8 @@
++     <branch module="gtk+/3.24/gtk+-3.24.43.tar.xz"
++             version="3.24.43"
++             hash="sha256:7e04f0648515034b806b74ae5d774d87cffb1a2a96c468cb5be476d51bf2f3c7">
+++      <patch file="gtk-quartz-flagschanged.patch"
+++             strip="1" />
++     </branch>
++     <dependencies>
++       <dep package="glib" />

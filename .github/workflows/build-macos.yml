@@ -1,0 +1,173 @@
+name: Build Meld macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      meld_ref:
+        description: "Upstream Meld git tag or commit to build"
+        required: true
+        default: "3.24.1"
+        type: string
+      patch_file:
+        description: "Patch file in this repository to apply"
+        required: true
+        default: "MELD_3.24.1_MACOS_CI.patch"
+        type: string
+      mm_repo_url:
+        description: "dehesselle/meld_macos repository URL"
+        required: true
+        default: "https://gitlab.com/dehesselle/meld_macos.git"
+        type: string
+      mm_repo_ref:
+        description: "dehesselle/meld_macos commit SHA"
+        required: true
+        default: "cf0d881d2bfdc1607f0e2bd11bcd9bd215e74f1b"
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: macOS (arm64)
+    runs-on: macos-14
+    timeout-minutes: 120
+    env:
+      MELD_REF: ${{ inputs.meld_ref || '3.24.1' }}
+      PATCH_FILE: ${{ inputs.patch_file || 'MELD_3.24.1_MACOS_CI.patch' }}
+      MM_REPO_URL: ${{ inputs.mm_repo_url || 'https://gitlab.com/dehesselle/meld_macos.git' }}
+      MM_REPO_REF: ${{ inputs.mm_repo_ref || 'cf0d881d2bfdc1607f0e2bd11bcd9bd215e74f1b' }}
+      MELD_BUILD: ${{ github.run_number }}
+      CCACHE_MAXSIZE: "300Mi"
+
+    steps:
+      - name: Checkout build repository
+        uses: actions/checkout@v4
+
+      - name: Configure environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "CCACHE_DIR=$GITHUB_WORKSPACE/ccache" >> "$GITHUB_ENV"
+          echo "REP_DIR=$GITHUB_WORKSPACE/meld-src" >> "$GITHUB_ENV"
+          if [ -d /opt/sdks/MacOSX11.3.sdk ]; then
+            echo "SDKROOT=/opt/sdks/MacOSX11.3.sdk" >> "$GITHUB_ENV"
+          else
+            echo "SDKROOT=$(xcrun --show-sdk-path)" >> "$GITHUB_ENV"
+          fi
+
+      - name: Ensure gsed is installed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v gsed >/dev/null 2>&1; then
+            brew install gnu-sed
+          fi
+
+      - name: Clone upstream Meld and apply patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$MELD_REF" https://gitlab.gnome.org/GNOME/meld.git "$REP_DIR"
+          git -C "$REP_DIR" apply --check "$GITHUB_WORKSPACE/$PATCH_FILE"
+          git -C "$REP_DIR" apply "$GITHUB_WORKSPACE/$PATCH_FILE"
+
+      - name: Clone dehesselle/meld_macos and apply build overlay
+        id: mm
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone "$MM_REPO_URL" mm
+          git -C mm checkout "$MM_REPO_REF"
+          git -C mm submodule update --recursive --init
+
+          "$REP_DIR/build-aux/macos/apply-build-overlay.sh" mm "$MM_REPO_REF"
+
+          echo "$REP_DIR" > mm/ci_project_dir.txt
+          mm_sha=$(LANG=C find -s mm -type f -not -wholename '*.git/*' -exec cat {} \+ | shasum | awk '{ print $1 }')
+          ver_dir=$(mm/jhb/usr/bin/config get VER_DIR)
+          dmg_file="$(basename "$ver_dir")_$(uname -m).dmg"
+
+          echo "mm_sha=$mm_sha" >> "$GITHUB_OUTPUT"
+          echo "ver_dir=$ver_dir" >> "$GITHUB_OUTPUT"
+          echo "dmg_file=$dmg_file" >> "$GITHUB_OUTPUT"
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore macOS toolset DMG cache
+        id: cache-toolset
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.mm.outputs.dmg_file }}
+          key: toolset-${{ runner.os }}-${{ runner.arch }}-${{ steps.mm.outputs.mm_sha }}
+
+      - name: Build macOS toolset DMG (on cache miss)
+        if: steps.cache-toolset.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mm/build_toolset.sh
+          mm/jhb/usr/bin/jhb run rustup self uninstall -y || true
+          mm/jhb/usr/bin/archive remove_nonessentials
+          mm/jhb/usr/bin/archive create_dmg
+          rm -rf "${{ steps.mm.outputs.ver_dir }}"
+
+      - name: Save macOS toolset DMG cache
+        if: steps.cache-toolset.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.mm.outputs.dmg_file }}
+          key: toolset-${{ runner.os }}-${{ runner.arch }}-${{ steps.mm.outputs.mm_sha }}
+
+      - name: Install toolset DMG and build Meld
+        shell: bash
+        run: |
+          set -euo pipefail
+          mm/jhb/usr/bin/archive install_dmg
+          mm/build_meld.sh
+
+      - name: Uninstall toolset DMG
+        if: always()
+        shell: bash
+        run: |
+          if [ -x mm/jhb/usr/bin/archive ]; then
+            mm/jhb/usr/bin/archive uninstall_dmg || true
+          fi
+
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+
+      - name: Upload Meld DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: meld-macos-${{ env.MELD_REF }}-arm64
+          path: Meld*.dmg
+          if-no-files-found: error
+
+      - name: Attach DMG to GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
+            gh release upload "${{ github.ref_name }}" Meld*.dmg --clobber
+          else
+            gh release create "${{ github.ref_name }}" Meld*.dmg \
+              --title "Meld ${{ env.MELD_REF }} (macOS patched)" \
+              --notes "Built from upstream Meld \`${{ env.MELD_REF }}\` with \`${{ env.PATCH_FILE }}\`."
+          fi

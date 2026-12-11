@@ -1,0 +1,5 @@
+ccache/
+meld-src/
+mm/
+*.dmg
+.DS_Store
