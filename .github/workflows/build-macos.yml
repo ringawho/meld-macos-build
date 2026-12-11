@@ -227,7 +227,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mm/jhb/usr/bin/archive install_dmg
+          REP_DIR="$GITHUB_WORKSPACE" mm/jhb/usr/bin/archive install_dmg
           mm/build_meld.sh
 
       - name: Uninstall toolset DMG
@@ -235,7 +235,7 @@ jobs:
         shell: bash
         run: |
           if [ -x mm/jhb/usr/bin/archive ]; then
-            mm/jhb/usr/bin/archive uninstall_dmg || true
+            REP_DIR="$GITHUB_WORKSPACE" mm/jhb/usr/bin/archive uninstall_dmg || true
           fi
 
       - name: Save ccache
