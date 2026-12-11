@@ -86,6 +86,37 @@ jobs:
 
           "$REP_DIR/build-aux/macos/apply-build-overlay.sh" mm "$MM_REPO_REF"
 
+          # Xcode 16.4's assembler rejects libffi 3.4.6's aarch64 sysv.S CFI layout
+          # (libffi#852). Bump libffi to 3.4.8 which includes the upstream fix.
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          modulesets_dir = pathlib.Path("mm/modulesets")
+          new_sha256 = "bc9842a18898bfacb0ed1252c4febcc7e78fa139fd27fdc7a3e30d9d9356119b"
+          pattern = re.compile(r'<branch\b(?=[^>]*libffi)(?=[^>]*3\.4\.6)[^>]*>')
+          updated = 0
+
+          for path in sorted(modulesets_dir.rglob("*.modules")):
+              text = path.read_text(encoding="utf-8")
+
+              def repl(match: re.Match[str]) -> str:
+                  block = match.group(0)
+                  block = block.replace("3.4.6", "3.4.8")
+                  block = re.sub(r'hash="sha256:[0-9a-fA-F]+"', f'hash="sha256:{new_sha256}"', block)
+                  return block
+
+              new_text, count = pattern.subn(repl, text)
+              if count:
+                  path.write_text(new_text, encoding="utf-8")
+                  updated += count
+                  print(f"Updated libffi to 3.4.8 in {path}")
+
+          if updated == 0:
+              print("ERROR: Failed to find libffi 3.4.6 <branch> in mm/modulesets", file=sys.stderr)
+              sys.exit(1)
+          PY
+          git -C mm diff
+
           echo "$REP_DIR" > mm/ci_project_dir.txt
           mm_sha=$(LANG=C find -s mm -type f -not -wholename '*.git/*' -exec cat {} \+ | shasum | awk '{ print $1 }')
           ver_dir=$(mm/jhb/usr/bin/config get VER_DIR)
