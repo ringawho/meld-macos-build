@@ -241,7 +241,12 @@ jobs:
             printf '%s  %s\n' "$zlib_sha" "$zlib_pkg" | shasum -a 256 -c
           fi
 
-          mm/build_meld.sh
+          # dehesselle downloads its pinned Meld 3.22.2 unless GitLab's
+          # local-project variables are set. Build our patched source instead.
+          CI_PROJECT_NAME=meld \
+            CI_PROJECT_DIR="$REP_DIR" \
+            ART_DIR="$GITHUB_WORKSPACE" \
+            mm/build_meld.sh
 
       - name: Uninstall toolset DMG
         if: always()
