@@ -29,10 +29,10 @@ brew uninstall --cask meld-macos
 
 > **Unsigned build:** macOS may still require `xattr -r -d com.apple.quarantine /Applications/Meld.app` before the first launch. Homebrew installation does not replace Developer ID signing and Apple notarization.
 
-## Build with GitHub Actions
+## Build and release automation
 
-1. Open **Actions -> Build Meld macOS -> Run workflow** for a manual build, or push a `v*` tag to also publish a GitHub Release.
-2. Download the `Meld*.dmg` from the workflow artifacts (ZIP-wrapped) or the Release page (raw DMG).
-3. A tag build also updates `Casks/meld-macos.rb` on `main` with the new DMG version and SHA-256.
+- **Follow upstream:** Once per day, the workflow finds the newest numeric `X.Y.Z` tag in upstream Meld. If this repository does not have `vX.Y.Z`, it builds that version with the current patch from `main`. A successful build creates the tag and Release, uploads the raw DMG, and updates the Homebrew cask. A failed build publishes nothing and is retried by a later scheduled run.
+- **Build a custom patch revision:** Push a tag such as `v3.24.1-1` or `v3.24.2-1`. The workflow builds the base version from the tag (`3.24.1` or `3.24.2`), uses the complete tag for the Release, and updates the cask.
+- **Build without publishing:** Open **Actions -> Build Meld macOS -> Run workflow**. Manual dispatch only uploads a ZIP-wrapped workflow artifact; it does not create a Release or update the cask.
 
 > **Note:** The first run builds the GTK/Python dependency toolset from source via `dehesselle/meld_macos` and caches the resulting toolset `.dmg` in GitHub Actions cache. Subsequent runs reuse that cached toolset unless `dehesselle/meld_macos` or its build overlay changes.
